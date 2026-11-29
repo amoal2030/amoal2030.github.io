@@ -5,9 +5,7 @@ import path from 'path';
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
-  const isGitHubPages =
-    process.env.GITHUB_PAGES === 'true' || process.env.GITHUB_ACTIONS === 'true';
-  const base = process.env.VITE_BASE_PATH || (isGitHubPages ? '/moyasar/' : '/');
+  const base = process.env.VITE_BASE_PATH || '/';
 
   return {
     base,

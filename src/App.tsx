@@ -121,7 +121,7 @@ export default function App() {
     }
   }, [cart]);
 
-  // Sync SPA browser history for /admin (respecting subpath base such as /moyasar/)
+  // Sync SPA browser history for /admin (respecting configured Vite base)
   useEffect(() => {
     const onPopState = () => {
       setView(isAdminRoutePath(window.location.pathname) ? 'admin' : 'storefront');

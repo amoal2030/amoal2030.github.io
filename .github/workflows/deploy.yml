@@ -31,9 +31,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
-      - name: Build static storefront for GitHub Pages (/moyasar/)
+      - name: Build static storefront for GitHub Pages (/)
         env:
           GITHUB_PAGES: 'true'
+          VITE_BASE_PATH: '/'
         run: npm run build:gh-pages
 
       - name: Add SPA 404 fallback
