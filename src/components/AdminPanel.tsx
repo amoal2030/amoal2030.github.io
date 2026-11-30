@@ -8,8 +8,8 @@ import {
   Download,
   Eye,
   FileText,
-  KeyRound,
   Lock,
+  LogIn,
   LogOut,
   Plus,
   RefreshCw,
@@ -23,36 +23,45 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
-  AdminAnalytics,
   AdminCoupon,
-  AdminDownloadLog,
   AdminOrderRecord,
   Book,
   BookChapter,
   BookFeature,
-  FaqItem,
   OrderStatus,
-  PaymentMethodInfo,
   StoreSettings,
 } from '../types/store';
-import { safeParseJson } from '../utils/staticFallback';
+import { auth } from '../lib/firebase';
+import {
+  type AdminDashboardPayload,
+  addAdminFaqInFirestore,
+  approveTransferAndIssueGrantsInFirestore,
+  checkCurrentUserIsAdmin,
+  createAdminCouponInFirestore,
+  deleteAdminBookInFirestore,
+  deleteAdminCouponInFirestore,
+  deleteAdminFaqInFirestore,
+  deleteBookDeliveryFormatInFirestore,
+  fetchAdminDashboardFromFirebase,
+  fetchPrivateReceiptForAdmin,
+  reissueOrderGrantsInFirestore,
+  rejectTransferInFirestore,
+  revokeOrderGrantsInFirestore,
+  saveAdminBookInFirestore,
+  saveAdminSettingsInFirestore,
+  saveBookDeliveryFormatInFirestore,
+  signInWithGoogle,
+  signOutCurrentUser,
+  toggleAdminCouponInFirestore,
+  uploadBookCoverInFirestore,
+} from '../services/firebaseStore';
 import { MatePageLogo } from './MatePageLogo';
 
 interface AdminPanelProps {
   onExitAdmin: () => void;
   onStorefrontUpdated: () => void;
-}
-
-interface AdminDashboardData {
-  analytics: AdminAnalytics;
-  books: Book[];
-  orders: AdminOrderRecord[];
-  faqs: FaqItem[];
-  coupons: AdminCoupon[];
-  downloadLogs: AdminDownloadLog[];
-  settings: StoreSettings;
-  payment: PaymentMethodInfo;
 }
 
 interface BookFormState {
@@ -115,28 +124,23 @@ function bookToForm(book: Book): BookFormState {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefrontUpdated }) => {
-  const [authStatus, setAuthStatus] = useState<{
-    loaded: boolean;
-    envConfigured: boolean;
-    hasClaimedPassword: boolean;
-    canClaim: boolean;
-  }>({ loaded: false, envConfigured: false, hasClaimedPassword: false, canClaim: false });
-
-  // Token held strictly in React memory (never persisted to localStorage/sessionStorage)
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [authLoaded, setAuthLoaded] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
+  const [isAdminVerified, setIsAdminVerified] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
 
   const [tab, setTab] = useState<'overview' | 'books' | 'orders' | 'settings'>('overview');
-  const [dashboard, setDashboard] = useState<AdminDashboardData | null>(null);
+  const [dashboard, setDashboard] = useState<AdminDashboardPayload | null>(null);
   const [loadingDash, setLoadingDash] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Book editor state
+  // Book editor & delivery link inputs
   const [editingBook, setEditingBook] = useState<BookFormState | null>(null);
   const [savingBook, setSavingBook] = useState(false);
+  const [deliveryLinkDrafts, setDeliveryLinkDrafts] = useState<
+    Record<string, { url: string; fileName: string }>
+  >({});
 
   // Bank transfer receipt review & moderation state
   const [orderFilter, setOrderFilter] = useState<'all' | OrderStatus>('all');
@@ -165,19 +169,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
   const [settingsForm, setSettingsForm] = useState<StoreSettings | null>(null);
 
   const closeReceiptPreview = useCallback(() => {
-    setPreviewReceipt((prev) => {
-      if (prev) URL.revokeObjectURL(prev.objectUrl);
-      return null;
-    });
+    setPreviewReceipt(null);
   }, []);
-
-  useEffect(() => {
-    return () => {
-      if (previewReceipt) {
-        URL.revokeObjectURL(previewReceipt.objectUrl);
-      }
-    };
-  }, [previewReceipt]);
 
   const showToast = (type: 'success' | 'error', text: string) => {
     setToast({ type, text });
@@ -185,132 +178,97 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
   };
 
   useEffect(() => {
-    fetch('/api/admin/auth/status')
-      .then(async (r) => {
-        const data = r.ok
-          ? await safeParseJson<{
-              envConfigured?: boolean;
-              hasClaimedPassword?: boolean;
-              canClaim?: boolean;
-            }>(r)
-          : null;
-        if (!data) {
-          setAuthError(
-            'لوحة الإدارة غير متاحة على الاستضافة الساكنة (GitHub Pages)؛ يجب تشغيل خادم Node.js/Express المستقل لإدارة المتجر واعتماد الحوالات.'
-          );
-          setAuthStatus((prev) => ({ ...prev, loaded: true }));
-          return;
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setCurrentUser(user);
+      setAuthError('');
+      if (!user) {
+        setIsAdminVerified(false);
+        setDashboard(null);
+        setAuthLoaded(true);
+        return;
+      }
+      try {
+        const ok = await checkCurrentUserIsAdmin();
+        setIsAdminVerified(ok);
+        if (!ok) {
+          setAuthError('هذا الحساب لا يملك صلاحية إدارة متجر MATE PAGE.');
         }
-        setAuthStatus({
-          loaded: true,
-          envConfigured: Boolean(data.envConfigured),
-          hasClaimedPassword: Boolean(data.hasClaimedPassword),
-          canClaim: Boolean(data.canClaim),
-        });
-      })
-      .catch(() => {
-        setAuthError('تعذر الاتصال بخادم الإدارة.');
-        setAuthStatus((prev) => ({ ...prev, loaded: true }));
-      });
+      } catch {
+        setIsAdminVerified(false);
+        setAuthError('تعذر التحقق من صلاحيات الإدارة في Firebase.');
+      } finally {
+        setAuthLoaded(true);
+      }
+    });
+    return unsub;
   }, []);
 
-  const fetchDashboard = useCallback(async (token: string) => {
+  const fetchDashboard = useCallback(async () => {
     setLoadingDash(true);
     try {
-      const res = await fetch('/api/admin/dashboard', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
-        setAdminToken(null);
-        setDashboard(null);
-        return;
-      }
-      const data = await safeParseJson<AdminDashboardData>(res);
-      if (!data) {
-        showToast('error', 'تعذر تحميل بيانات لوحة الإدارة من الخادم.');
-        return;
-      }
+      const data = await fetchAdminDashboardFromFirebase();
       setDashboard(data);
       setSettingsForm(data.settings);
-    } catch {
-      showToast('error', 'تعذر تحميل بيانات لوحة الإدارة.');
+      const nextDrafts: Record<string, { url: string; fileName: string }> = {};
+      for (const b of data.books) {
+        const src = data.deliverySources[b.id];
+        nextDrafts[`${b.id}_pdf`] = {
+          url: src?.pdfUrl || '',
+          fileName: src?.pdfFileName || `${b.slug || 'book'}.pdf`,
+        };
+        nextDrafts[`${b.id}_epub`] = {
+          url: src?.epubUrl || '',
+          fileName: src?.epubFileName || `${b.slug || 'book'}.epub`,
+        };
+      }
+      setDeliveryLinkDrafts(nextDrafts);
+      onStorefrontUpdated();
+    } catch (err) {
+      console.error(err);
+      showToast('error', 'تعذر تحميل بيانات لوحة الإدارة من Firestore.');
     } finally {
       setLoadingDash(false);
     }
-  }, []);
+  }, [onStorefrontUpdated]);
 
   useEffect(() => {
-    if (adminToken) {
-      fetchDashboard(adminToken);
+    if (isAdminVerified) {
+      void fetchDashboard();
     }
-  }, [adminToken, fetchDashboard]);
+  }, [isAdminVerified, fetchDashboard]);
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleAdminSignIn = async () => {
     setAuthError('');
-
-    if (authStatus.canClaim) {
-      if (passwordInput.length < 8) {
-        setAuthError('يجب أن تتكون كلمة المرور من 8 أحرف على الأقل.');
-        return;
-      }
-      if (passwordInput !== confirmPasswordInput) {
-        setAuthError('كلمتا المرور غير متطابقتين.');
-        return;
-      }
-    }
-
     setAuthSubmitting(true);
     try {
-      const endpoint = authStatus.canClaim ? '/api/admin/auth/claim' : '/api/admin/auth/login';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      const data = await safeParseJson<{ token?: string; error?: string }>(res);
-      if (!data) {
-        setAuthError('لوحة الإدارة تتطلب تشغيل الخادم المستقل ولا تعمل على الاستضافة الساكنة.');
-        return;
+      await signInWithGoogle();
+      const ok = await checkCurrentUserIsAdmin();
+      setIsAdminVerified(ok);
+      if (!ok) {
+        setAuthError('الحساب المسجّل به لا يملك صلاحية إدارة المتجر.');
       }
-      if (!res.ok || !data.token) {
-        setAuthError(data.error || 'تعذر تسجيل الدخول.');
-        return;
-      }
-      setPasswordInput('');
-      setConfirmPasswordInput('');
-      setAuthStatus((prev) => ({ ...prev, canClaim: false, hasClaimedPassword: true }));
-      setAdminToken(data.token);
-    } catch {
-      setAuthError('حدث خطأ في الاتصال بالخادم.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error && err.message ? err.message : 'تعذر تسجيل الدخول بحساب Google.'
+      );
     } finally {
       setAuthSubmitting(false);
     }
   };
 
   const handleLogout = async () => {
-    if (adminToken) {
-      await fetch('/api/admin/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      }).catch(() => {});
-    }
-    setAdminToken(null);
+    await signOutCurrentUser().catch(() => {});
+    setIsAdminVerified(false);
     setDashboard(null);
-  };
-
-  const adminFetch = async (url: string, options: RequestInit = {}) => {
-    const headers = new Headers(options.headers || {});
-    if (adminToken) headers.set('Authorization', `Bearer ${adminToken}`);
-    return fetch(url, { ...options, headers });
   };
 
   const handleSaveBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingBook || !adminToken) return;
+    if (!editingBook || !isAdminVerified || !dashboard) return;
     setSavingBook(true);
     try {
-      const payload = {
+      await saveAdminBookInFirestore(dashboard.books, {
+        id: editingBook.id,
         title: editingBook.title,
         subtitle: editingBook.subtitle,
         author: editingBook.author,
@@ -325,286 +283,220 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
         active: editingBook.active,
         features: editingBook.features.filter((f) => f.title.trim() && f.description.trim()),
         chapters: editingBook.chapters.filter((c) => c.title.trim()),
-      };
-      const isEdit = editingBook.id !== null;
-      const res = await adminFetch(isEdit ? `/api/admin/books/${editingBook.id}` : '/api/admin/books', {
-        method: isEdit ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast('error', data.error || 'تعذر حفظ الكتاب.');
-        return;
-      }
-      showToast('success', isEdit ? 'تم تحديث بيانات الكتاب بنجاح.' : 'تمت إضافة الكتاب بنجاح.');
+      showToast('success', editingBook.id ? 'تم تحديث بيانات الكتاب بنجاح.' : 'تمت إضافة الكتاب بنجاح.');
       setEditingBook(null);
-      await fetchDashboard(adminToken);
-      onStorefrontUpdated();
-    } catch {
-      showToast('error', 'حدث خطأ أثناء حفظ بيانات الكتاب.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر حفظ بيانات الكتاب.');
     } finally {
       setSavingBook(false);
     }
   };
 
   const handleDeleteBook = async (bookId: number) => {
-    if (!adminToken) return;
-    const res = await adminFetch(`/api/admin/books/${bookId}`, { method: 'DELETE' });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || 'تعذر حذف الكتاب.');
-      return;
+    if (!isAdminVerified) return;
+    try {
+      await deleteAdminBookInFirestore(bookId);
+      showToast('success', 'تم حذف الكتاب.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر حذف الكتاب.');
     }
-    showToast('success', data.message || 'تم حذف الكتاب.');
-    await fetchDashboard(adminToken);
-    onStorefrontUpdated();
   };
 
   const handleUploadCover = async (bookId: number, file: File) => {
-    if (!adminToken) return;
-    const fd = new FormData();
-    fd.append('cover', file);
-    const res = await adminFetch(`/api/admin/books/${bookId}/cover`, {
-      method: 'POST',
-      body: fd,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || 'تعذر رفع صورة الغلاف.');
-      return;
+    if (!isAdminVerified) return;
+    try {
+      await uploadBookCoverInFirestore(bookId, file);
+      showToast('success', 'تم ضغط وحفظ صورة الغلاف بنجاح.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر رفع صورة الغلاف.');
     }
-    showToast('success', 'تم تحديث صورة الغلاف بنجاح.');
-    await fetchDashboard(adminToken);
-    onStorefrontUpdated();
   };
 
-  const handleUploadBookFile = async (bookId: number, format: 'pdf' | 'epub', file: File) => {
-    if (!adminToken) return;
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await adminFetch(`/api/admin/books/${bookId}/files/${format}`, {
-      method: 'POST',
-      body: fd,
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || `تعذر رفع ملف ${format.toUpperCase()}.`);
+  const handleSaveBookDeliveryLink = async (book: Book, format: 'pdf' | 'epub') => {
+    if (!isAdminVerified || !dashboard) return;
+    const draft = deliveryLinkDrafts[`${book.id}_${format}`];
+    if (!draft?.url.trim()) {
+      showToast('error', `يرجى إدخال رابط التسليم الخاص بصيغة ${format.toUpperCase()}.`);
       return;
     }
-    showToast('success', `تم رفع وحفظ ملف ${format.toUpperCase()} في وحدة التخزين الخاصة.`);
-    await fetchDashboard(adminToken);
-    onStorefrontUpdated();
+    try {
+      await saveBookDeliveryFormatInFirestore(
+        book,
+        dashboard.deliverySources[book.id],
+        format,
+        {
+          url: draft.url,
+          fileName: draft.fileName,
+        }
+      );
+      showToast('success', `تم حفظ رابط ${format.toUpperCase()} في المجموعة الإدارية الخاصة بنجاح.`);
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : `تعذر حفظ رابط ${format.toUpperCase()}.`);
+    }
   };
 
-  const handleDeleteBookFile = async (bookId: number, format: 'pdf' | 'epub') => {
-    if (!adminToken) return;
-    const res = await adminFetch(`/api/admin/books/${bookId}/files/${format}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      showToast('success', `تم حذف ملف ${format.toUpperCase()}.`);
-      await fetchDashboard(adminToken);
-      onStorefrontUpdated();
+  const handleDeleteBookFile = async (book: Book, format: 'pdf' | 'epub') => {
+    if (!isAdminVerified || !dashboard) return;
+    try {
+      await deleteBookDeliveryFormatInFirestore(book, dashboard.deliverySources[book.id], format);
+      showToast('success', `تمت إزالة رابط ${format.toUpperCase()}.`);
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : `تعذر حذف رابط ${format.toUpperCase()}.`);
     }
   };
 
   const handlePreviewReceipt = async (order: AdminOrderRecord) => {
-    if (!adminToken) return;
+    if (!isAdminVerified) return;
     setLoadingReceiptId(order.id);
     try {
-      const res = await adminFetch(`/api/admin/orders/${order.id}/receipt`);
-      if (!res.ok) {
-        const errData = (await res.json().catch(() => ({}))) as { error?: string };
-        showToast('error', errData.error || 'تعذر فتح صورة الإيصال.');
-        return;
-      }
-      const blob = await res.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      setPreviewReceipt((prev) => {
-        if (prev) URL.revokeObjectURL(prev.objectUrl);
-        return {
-          order,
-          objectUrl,
-          mimeType: order.receiptMimeType || blob.type || 'image/png',
-        };
+      const receipt = await fetchPrivateReceiptForAdmin(order.invoiceNumber);
+      setPreviewReceipt({
+        order,
+        objectUrl: receipt.dataUrl,
+        mimeType: receipt.mimeType,
       });
-    } catch {
-      showToast('error', 'حدث خطأ أثناء تحميل الإيصال من وحدة التخزين الخاصة.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر فتح صورة الإيصال.');
     } finally {
       setLoadingReceiptId(null);
     }
   };
 
-  const handleApproveTransfer = async (orderId: number) => {
-    if (!adminToken) return;
-    setModeratingOrderId(orderId);
+  const handleApproveTransfer = async (order: AdminOrderRecord) => {
+    if (!isAdminVerified || !dashboard) return;
+    setModeratingOrderId(order.id);
     try {
-      const res = await adminFetch(`/api/admin/orders/${orderId}/approve-transfer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ verificationReference: verificationRef.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast('error', data.error || 'تعذر اعتماد التحويل البنكي.');
-        return;
-      }
+      await approveTransferAndIssueGrantsInFirestore(
+        order,
+        verificationRef,
+        dashboard.settings
+      );
       setApproveOrderId(null);
       setVerificationRef('');
       closeReceiptPreview();
-      showToast(
-        'success',
-        data.message || 'تم اعتماد التحويل البنكي وإصدار رابط التحميل المؤقت للعميل.'
-      );
-      await fetchDashboard(adminToken);
+      showToast('success', 'تم اعتماد التحويل البنكي وإصدار روابط التحميل المؤقتة للعميل.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر اعتماد التحويل البنكي.');
     } finally {
       setModeratingOrderId(null);
     }
   };
 
-  const handleRejectTransfer = async (orderId: number) => {
-    if (!adminToken) return;
+  const handleRejectTransfer = async (order: AdminOrderRecord) => {
+    if (!isAdminVerified) return;
     if (rejectionReason.trim().length < 3) {
       showToast('error', 'يرجى كتابة سبب واضح لرفض الإيصال (3 أحرف على الأقل).');
       return;
     }
-    setModeratingOrderId(orderId);
+    setModeratingOrderId(order.id);
     try {
-      const res = await adminFetch(`/api/admin/orders/${orderId}/reject-transfer`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rejectionReason: rejectionReason.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        showToast('error', data.error || 'تعذر رفض الإيصال.');
-        return;
-      }
+      await rejectTransferInFirestore(order, rejectionReason);
       setRejectOrderId(null);
       setRejectionReason('');
       closeReceiptPreview();
-      showToast('success', data.message || 'تم رفض الإيصال وحفظ سبب الرفض للعميل.');
-      await fetchDashboard(adminToken);
+      showToast('success', 'تم رفض الإيصال وحفظ سبب الرفض للعميل.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر رفض الإيصال.');
     } finally {
       setModeratingOrderId(null);
     }
   };
 
-  const handleReissueTokens = async (orderId: number) => {
-    if (!adminToken) return;
-    const res = await adminFetch(`/api/admin/orders/${orderId}/reissue-tokens`, { method: 'POST' });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || 'تعذر إعادة إصدار الروابط.');
-      return;
+  const handleReissueTokens = async (order: AdminOrderRecord) => {
+    if (!isAdminVerified || !dashboard) return;
+    try {
+      await reissueOrderGrantsInFirestore(order, dashboard.settings);
+      showToast('success', 'تم تجديد روابط التحميل بنجاح (متاحة فورًا للعميل في تتبع الطلب).');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر إعادة إصدار الروابط.');
     }
-    showToast(
-      'success',
-      data.emailSent
-        ? 'تم تجديد روابط التحميل وإرسالها لبريد العميل.'
-        : 'تم تجديد روابط التحميل بنجاح (يمكن للعميل التحميل من صفحة تتبع الطلب).'
-    );
-    await fetchDashboard(adminToken);
   };
 
-  const handleRevokeTokens = async (orderId: number) => {
-    if (!adminToken) return;
-    const res = await adminFetch(`/api/admin/orders/${orderId}/revoke-tokens`, { method: 'POST' });
-    if (res.ok) {
+  const handleRevokeTokens = async (order: AdminOrderRecord) => {
+    if (!isAdminVerified) return;
+    try {
+      await revokeOrderGrantsInFirestore(order);
       showToast('success', 'تم إلغاء روابط التحميل النشطة لهذا الطلب.');
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر إلغاء الروابط.');
     }
   };
 
   const handleCreateCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
-    const res = await adminFetch('/api/admin/coupons', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        code: newCouponCode.trim(),
+    if (!isAdminVerified || !dashboard) return;
+    try {
+      await createAdminCouponInFirestore(dashboard.coupons, {
+        code: newCouponCode,
         discountType: newCouponType,
         discountValue: Number(newCouponValue),
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || 'تعذر إضافة رمز الخصم.');
-      return;
+      });
+      setNewCouponCode('');
+      showToast('success', 'تم إنشاء رمز الخصم بنجاح.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر إضافة رمز الخصم.');
     }
-    setNewCouponCode('');
-    showToast('success', 'تم إنشاء رمز الخصم بنجاح.');
-    await fetchDashboard(adminToken);
   };
 
   const handleToggleCoupon = async (coupon: AdminCoupon) => {
-    if (!adminToken) return;
-    await adminFetch(`/api/admin/coupons/${coupon.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ active: !coupon.active }),
-    });
-    await fetchDashboard(adminToken);
+    if (!isAdminVerified) return;
+    await toggleAdminCouponInFirestore(coupon);
+    await fetchDashboard();
   };
 
-  const handleDeleteCoupon = async (id: number) => {
-    if (!adminToken) return;
-    await adminFetch(`/api/admin/coupons/${id}`, { method: 'DELETE' });
-    await fetchDashboard(adminToken);
+  const handleDeleteCoupon = async (code: string) => {
+    if (!isAdminVerified) return;
+    await deleteAdminCouponInFirestore(code);
+    await fetchDashboard();
   };
 
   const handleAddFaq = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminToken) return;
-    const res = await adminFetch('/api/admin/faqs', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        question: newFaqQuestion.trim(),
-        answer: newFaqAnswer.trim(),
-        sortOrder: (dashboard?.faqs.length || 0) + 1,
-      }),
-    });
-    if (res.ok) {
+    if (!isAdminVerified || !dashboard) return;
+    try {
+      await addAdminFaqInFirestore(dashboard.faqs, newFaqQuestion, newFaqAnswer);
       setNewFaqQuestion('');
       setNewFaqAnswer('');
       showToast('success', 'تمت إضافة السؤال الشائع.');
-      await fetchDashboard(adminToken);
-      onStorefrontUpdated();
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر إضافة السؤال.');
     }
   };
 
   const handleDeleteFaq = async (id: number) => {
-    if (!adminToken) return;
-    await adminFetch(`/api/admin/faqs/${id}`, { method: 'DELETE' });
+    if (!isAdminVerified) return;
+    await deleteAdminFaqInFirestore(id);
     showToast('success', 'تم حذف السؤال.');
-    await fetchDashboard(adminToken);
-    onStorefrontUpdated();
+    await fetchDashboard();
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!adminToken || !settingsForm) return;
-    const res = await adminFetch('/api/admin/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settingsForm),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast('error', data.error || 'تعذر حفظ الإعدادات.');
-      return;
+    if (!isAdminVerified || !settingsForm) return;
+    try {
+      await saveAdminSettingsInFirestore(settingsForm);
+      showToast('success', 'تم حفظ إعدادات المتجر والعملات والحساب البنكي بنجاح.');
+      await fetchDashboard();
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : 'تعذر حفظ الإعدادات.');
     }
-    showToast('success', 'تم حفظ إعدادات المتجر والعملات بنجاح.');
-    await fetchDashboard(adminToken);
-    onStorefrontUpdated();
   };
 
   // ============================================================================
-  // UNAUTHENTICATED VIEW (Login or One-Time First-Run Setup)
+  // UNAUTHENTICATED / NON-ADMIN VIEW (Firebase Google Sign-In Gate)
   // ============================================================================
-  if (!adminToken) {
+  if (!isAdminVerified) {
     return (
       <div className="min-h-screen chessboard-bg flex flex-col items-center justify-center p-4">
         <div className="w-full max-w-md glass-card rounded-2xl p-6 sm:p-8 border border-[#D4AF37]/25">
@@ -620,57 +512,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
             </button>
           </div>
 
-          {!authStatus.loaded ? (
-            <p className="text-sm text-[#B8B0A0] text-center py-8">جاري التحقق من حالة الحماية...</p>
+          {!authLoaded ? (
+            <p className="text-sm text-[#B8B0A0] text-center py-8">جاري التحقق من حالة الجلسة في Firebase...</p>
           ) : (
-            <form onSubmit={handleAuthSubmit} className="space-y-4">
+            <div className="space-y-5">
               <div className="flex items-center gap-2.5">
                 <div className="h-10 w-10 rounded-xl bg-[#D94E28]/15 border border-[#D94E28]/35 flex items-center justify-center text-[#D94E28]">
-                  {authStatus.canClaim ? <KeyRound className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+                  <Lock className="h-5 w-5" />
                 </div>
                 <div>
                   <h1 className="font-amiri text-2xl font-bold text-[#F5F0E6]">
-                    {authStatus.canClaim ? 'إعداد كلمة مرور الإدارة الأولى' : 'تسجيل دخول لوحة الإدارة'}
+                    تسجيل دخول لوحة الإدارة
                   </h1>
                   <p className="text-xs text-[#B8B0A0]">
-                    {authStatus.canClaim
-                      ? 'عيّن كلمة مرور قوية لمرة واحدة لتأمين لوحة إدارة متجر MATE PAGE.'
-                      : 'هذه المساحة محمية ومخصصة لإدارة المتجر فقط.'}
+                    محمي عبر Firebase Authentication وقواعد الأمان السحابية.
                   </p>
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="admin-password" className="block text-xs font-semibold text-[#F5F0E6] mb-1.5">
-                  {authStatus.canClaim ? 'كلمة المرور الجديدة (8 أحرف على الأقل)' : 'كلمة مرور الإدارة'}
-                </label>
-                <input
-                  id="admin-password"
-                  type="password"
-                  required
-                  value={passwordInput}
-                  onChange={(e) => setPasswordInput(e.target.value)}
-                  className="w-full rounded-lg bg-[#0D0F12] border border-[#F5F0E6]/15 px-3.5 py-2.5 text-sm text-[#F5F0E6]"
-                />
-              </div>
-
-              {authStatus.canClaim && (
-                <div>
-                  <label
-                    htmlFor="admin-password-confirm"
-                    className="block text-xs font-semibold text-[#F5F0E6] mb-1.5"
-                  >
-                    تأكيد كلمة المرور
-                  </label>
-                  <input
-                    id="admin-password-confirm"
-                    type="password"
-                    required
-                    value={confirmPasswordInput}
-                    onChange={(e) => setConfirmPasswordInput(e.target.value)}
-                    className="w-full rounded-lg bg-[#0D0F12] border border-[#F5F0E6]/15 px-3.5 py-2.5 text-sm text-[#F5F0E6]"
-                  />
-                </div>
+              {currentUser && (
+                <p className="text-xs text-[#B8B0A0] rounded-lg bg-[#0D0F12]/80 border border-[#F5F0E6]/10 p-3">
+                  الحساب الحالي:{' '}
+                  <bdi dir="ltr" className="font-montserrat text-[#F5F0E6]">
+                    {currentUser.email}
+                  </bdi>
+                </p>
               )}
 
               {authError && (
@@ -680,17 +546,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
               )}
 
               <button
-                type="submit"
+                type="button"
+                onClick={handleGoogleAdminSignIn}
                 disabled={authSubmitting}
-                className="w-full rounded-xl bg-[#D94E28] hover:bg-[#E55C36] px-5 py-3 text-sm font-bold text-[#F5F0E6] transition-colors cursor-pointer disabled:opacity-50"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D94E28] hover:bg-[#E55C36] px-5 py-3 text-sm font-bold text-[#F5F0E6] transition-colors cursor-pointer disabled:opacity-50"
               >
+                <LogIn className="h-4 w-4" />
                 {authSubmitting
-                  ? 'جاري التحقق...'
-                  : authStatus.canClaim
-                  ? 'حفظ كلمة المرور والدخول'
-                  : 'دخول لوحة الإدارة'}
+                  ? 'جاري التحقق من الصلاحيات...'
+                  : currentUser
+                  ? 'تبديل الحساب والدخول بحساب المدير'
+                  : 'تسجيل الدخول بحساب Google (المدير)'}
               </button>
-            </form>
+
+              {currentUser && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full rounded-xl border border-[#F5F0E6]/15 px-4 py-2.5 text-xs font-semibold text-[#B8B0A0] hover:text-[#F5F0E6] cursor-pointer"
+                >
+                  تسجيل الخروج من الحساب الحالي
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -792,7 +670,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
           })}
           <button
             type="button"
-            onClick={() => adminToken && fetchDashboard(adminToken)}
+            onClick={() => void fetchDashboard()}
             aria-label="تحديث البيانات"
             className="mr-auto inline-flex items-center gap-1.5 rounded-lg border border-[#F5F0E6]/15 px-3 py-2 text-xs text-[#B8B0A0] hover:text-[#F5F0E6] cursor-pointer"
           >
@@ -879,7 +757,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                         {dashboard.payment.labelAr}
                       </p>
                       <p className="text-xs text-[#B8B0A0]">
-                        الإعداد المعتمد: <bdi dir="ltr" className="font-montserrat text-[#D4AF37]">PAYMENT_PROVIDER=bank_transfer</bdi>
+                        البيئة السحابية: <bdi dir="ltr" className="font-montserrat text-[#D4AF37]">Firebase Spark (Auth + Firestore)</bdi>
                       </p>
                       <p className="text-xs text-[#B8B0A0]">
                         الحساب المعروض للعملاء: <strong className="text-[#F5F0E6]">{dashboard.settings.bankAccount.bankName}</strong> ·{' '}
@@ -894,11 +772,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                       </button>
                     </div>
                     <div className="rounded-lg bg-[#0D0F12]/80 border border-[#F5F0E6]/10 p-4 space-y-1.5">
-                      <p className="font-semibold text-[#F5F0E6]">إرسال رابط التحميل بالبريد الإلكتروني</p>
+                      <p className="font-semibold text-[#F5F0E6]">إتاحة روابط التحميل بعد الاعتماد</p>
                       <p className="text-xs text-[#B8B0A0]">
-                        {dashboard.payment.emailConfigured
-                          ? 'مُفعّلة — يُرسل رابط التحميل المؤقت تلقائيًا لبريد العميل فور اعتمادك للتحويل.'
-                          : 'اختيارية (غير مربوطة بـ RESEND_API_KEY / SMTP بعد) — عند اعتماد التحويل يظهر رابط التحميل المؤقت فورًا للعميل في نافذة «تتبع الطلب».'}
+                        تُحفظ روابط ملفات الكتب في مجموعة إدارية خاصة (لا تظهر للجمهور)، وفور اعتمادك للتحويل البنكي تتفعّل الصلاحيات مؤقتًا للعميل داخل نافذة «تتبع الطلب».
                       </p>
                     </div>
                   </div>
@@ -1145,82 +1021,90 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                             </label>
                           </div>
 
-                          {/* PDF Licensed File Upload */}
+                          {/* PDF Private Delivery URL (Admin-Only Collection) */}
                           <div className="rounded-xl bg-[#0D0F12]/80 border border-[#F5F0E6]/10 p-3.5 space-y-2">
                             <div className="flex items-center justify-between">
                               <span className="font-semibold text-[#F5F0E6] flex items-center gap-1.5">
                                 <FileText className="h-3.5 w-3.5 text-[#D94E28]" />
-                                ملف PDF المرخص (تخزين خاص)
+                                رابط تسليم PDF الخاص
                               </span>
-                              {pdfMeta && (
+                              {(pdfMeta || dashboard.deliverySources[book.id]?.pdfUrl) && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteBookFile(book.id, 'pdf')}
+                                  onClick={() => handleDeleteBookFile(book, 'pdf')}
                                   className="text-[#F5A894] hover:underline cursor-pointer"
                                 >
                                   حذف
                                 </button>
                               )}
                             </div>
-                            {pdfMeta ? (
-                              <p className="text-[11px] text-emerald-400 truncate">
-                                مرفوع: {pdfMeta.originalName} ({Math.round(pdfMeta.sizeBytes / 1024)} KB)
-                              </p>
-                            ) : (
-                              <p className="text-[11px] text-amber-300">لم يُرفع ملف PDF بعد</p>
-                            )}
-                            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#F5F0E6]/15 px-3 py-1.5 text-[#F5F0E6] hover:border-[#D4AF37]/50 cursor-pointer">
-                              <Upload className="h-3.5 w-3.5" />
-                              {pdfMeta ? 'استبدال PDF' : 'رفع ملف PDF'}
-                              <input
-                                type="file"
-                                accept=".pdf,application/pdf"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) handleUploadBookFile(book.id, 'pdf', f);
-                                }}
-                              />
-                            </label>
+                            <input
+                              type="url"
+                              dir="ltr"
+                              placeholder="https://... (Google Drive / Cloudflare R2)"
+                              value={deliveryLinkDrafts[`${book.id}_pdf`]?.url ?? ''}
+                              onChange={(e) =>
+                                setDeliveryLinkDrafts((prev) => ({
+                                  ...prev,
+                                  [`${book.id}_pdf`]: {
+                                    url: e.target.value,
+                                    fileName: prev[`${book.id}_pdf`]?.fileName || `${book.slug}.pdf`,
+                                  },
+                                }))
+                              }
+                              className="w-full rounded-lg bg-[#15181E] border border-[#F5F0E6]/15 px-2.5 py-1.5 text-[11px] text-[#F5F0E6] text-left font-montserrat"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveBookDeliveryLink(book, 'pdf')}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F5F0E6]/15 px-3 py-1.5 text-[#F5F0E6] hover:border-[#D4AF37]/50 cursor-pointer"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              حفظ رابط PDF
+                            </button>
                           </div>
 
-                          {/* EPUB Licensed File Upload */}
+                          {/* EPUB Private Delivery URL (Admin-Only Collection) */}
                           <div className="rounded-xl bg-[#0D0F12]/80 border border-[#F5F0E6]/10 p-3.5 space-y-2">
                             <div className="flex items-center justify-between">
                               <span className="font-semibold text-[#F5F0E6] flex items-center gap-1.5">
                                 <FileText className="h-3.5 w-3.5 text-[#D4AF37]" />
-                                ملف EPUB المرخص (تخزين خاص)
+                                رابط تسليم EPUB الخاص
                               </span>
-                              {epubMeta && (
+                              {(epubMeta || dashboard.deliverySources[book.id]?.epubUrl) && (
                                 <button
                                   type="button"
-                                  onClick={() => handleDeleteBookFile(book.id, 'epub')}
+                                  onClick={() => handleDeleteBookFile(book, 'epub')}
                                   className="text-[#F5A894] hover:underline cursor-pointer"
                                 >
                                   حذف
                                 </button>
                               )}
                             </div>
-                            {epubMeta ? (
-                              <p className="text-[11px] text-emerald-400 truncate">
-                                مرفوع: {epubMeta.originalName} ({Math.round(epubMeta.sizeBytes / 1024)} KB)
-                              </p>
-                            ) : (
-                              <p className="text-[11px] text-amber-300">لم يُرفع ملف EPUB بعد</p>
-                            )}
-                            <label className="inline-flex items-center gap-1.5 rounded-lg border border-[#F5F0E6]/15 px-3 py-1.5 text-[#F5F0E6] hover:border-[#D4AF37]/50 cursor-pointer">
-                              <Upload className="h-3.5 w-3.5" />
-                              {epubMeta ? 'استبدال EPUB' : 'رفع ملف EPUB'}
-                              <input
-                                type="file"
-                                accept=".epub,application/epub+zip"
-                                className="hidden"
-                                onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) handleUploadBookFile(book.id, 'epub', f);
-                                }}
-                              />
-                            </label>
+                            <input
+                              type="url"
+                              dir="ltr"
+                              placeholder="https://... (Google Drive / Cloudflare R2)"
+                              value={deliveryLinkDrafts[`${book.id}_epub`]?.url ?? ''}
+                              onChange={(e) =>
+                                setDeliveryLinkDrafts((prev) => ({
+                                  ...prev,
+                                  [`${book.id}_epub`]: {
+                                    url: e.target.value,
+                                    fileName: prev[`${book.id}_epub`]?.fileName || `${book.slug}.epub`,
+                                  },
+                                }))
+                              }
+                              className="w-full rounded-lg bg-[#15181E] border border-[#F5F0E6]/15 px-2.5 py-1.5 text-[11px] text-[#F5F0E6] text-left font-montserrat"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleSaveBookDeliveryLink(book, 'epub')}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#F5F0E6]/15 px-3 py-1.5 text-[#F5F0E6] hover:border-[#D4AF37]/50 cursor-pointer"
+                            >
+                              <Save className="h-3.5 w-3.5" />
+                              حفظ رابط EPUB
+                            </button>
                           </div>
                         </div>
                       </div>
@@ -1419,7 +1303,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                                         <button
                                           type="button"
                                           disabled={moderatingOrderId === ord.id}
-                                          onClick={() => handleApproveTransfer(ord.id)}
+                                          onClick={() => handleApproveTransfer(ord)}
                                           className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                                         >
                                           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -1453,7 +1337,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                                         <button
                                           type="button"
                                           disabled={moderatingOrderId === ord.id}
-                                          onClick={() => handleRejectTransfer(ord.id)}
+                                          onClick={() => handleRejectTransfer(ord)}
                                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#D94E28] hover:bg-[#E55C36] px-4 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                                         >
                                           <XCircle className="h-3.5 w-3.5" />
@@ -1506,14 +1390,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                                 <div className="flex flex-wrap gap-3 text-xs">
                                   <button
                                     type="button"
-                                    onClick={() => handleReissueTokens(ord.id)}
+                                    onClick={() => handleReissueTokens(ord)}
                                     className="font-semibold text-[#D4AF37] hover:underline cursor-pointer"
                                   >
                                     تجديد وإرسال رابط التحميل
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => handleRevokeTokens(ord.id)}
+                                    onClick={() => handleRevokeTokens(ord)}
                                     className="font-semibold text-[#F5A894] hover:underline cursor-pointer"
                                   >
                                     إلغاء الروابط النشطة
@@ -1590,7 +1474,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin, onStorefron
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleDeleteCoupon(c.id)}
+                            onClick={() => handleDeleteCoupon(c.code)}
                             className="text-[#F5A894] hover:underline cursor-pointer"
                           >
                             حذف

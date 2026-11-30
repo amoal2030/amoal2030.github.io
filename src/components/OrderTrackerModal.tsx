@@ -1,13 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
-  Mail,
-  RefreshCw,
+  LogIn,
   Search,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   BankAccountSettings,
   CurrencyCode,
@@ -15,7 +15,13 @@ import type {
   OrderPublicStatus,
 } from '../types/store';
 import { formatMoney } from '../utils/pricing';
-import { safeParseJson } from '../utils/staticFallback';
+import { auth } from '../lib/firebase';
+import {
+  getOrderDetailsForCustomer,
+  listCustomerOrdersFromFirestore,
+  recordCustomerBookDownload,
+  signInWithGoogle,
+} from '../services/firebaseStore';
 import {
   BankDetailsBox,
   ReceiptSubmittedNotice,
@@ -39,12 +45,13 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
   bankAccount,
   onClose,
 }) => {
+  const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
+  const [signingIn, setSigningIn] = useState(false);
+  const [myOrders, setMyOrders] = useState<OrderPublicStatus[]>([]);
   const [invoiceNumber, setInvoiceNumber] = useState(initialOrder?.invoiceNumber || '');
-  const [customerEmail, setCustomerEmail] = useState(initialOrder?.customerEmail || '');
   const [order, setOrder] = useState<OrderPublicStatus | null>(initialOrder);
   const [activeBankAccount, setActiveBankAccount] = useState<BankAccountSettings>(bankAccount);
   const [loading, setLoading] = useState(false);
-  const [resending, setResending] = useState(false);
   const [error, setError] = useState('');
   const [infoMessage, setInfoMessage] = useState('');
 
@@ -56,11 +63,60 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
     if (initialOrder) {
       setOrder(initialOrder);
       setInvoiceNumber(initialOrder.invoiceNumber);
-      setCustomerEmail(initialOrder.customerEmail);
     }
   }, [initialOrder]);
 
+  const loadMyOrders = useCallback(async () => {
+    if (!auth.currentUser) {
+      setMyOrders([]);
+      return;
+    }
+    try {
+      const list = await listCustomerOrdersFromFirestore();
+      setMyOrders(list);
+      if (!order && list.length > 0) {
+        setOrder(list[0]);
+        setInvoiceNumber(list[0].invoiceNumber);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, [order]);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCurrentUser(u);
+      if (u && isOpen) {
+        void loadMyOrders();
+      }
+    });
+    return unsub;
+  }, [isOpen, loadMyOrders]);
+
+  useEffect(() => {
+    if (isOpen && currentUser) {
+      void loadMyOrders();
+    }
+  }, [isOpen, currentUser, loadMyOrders]);
+
   if (!isOpen) return null;
+
+  const handleGoogleSignIn = async () => {
+    setError('');
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+      await loadMyOrders();
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر تسجيل الدخول بحساب Google.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,71 +124,26 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
     setInfoMessage('');
     setLoading(true);
     try {
-      const res = await fetch('/api/orders/lookup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          invoiceNumber: invoiceNumber.trim(),
-          customerEmail: customerEmail.trim(),
-        }),
-      });
-      const data = await safeParseJson<{
-        order?: OrderPublicStatus;
-        bankAccount?: BankAccountSettings;
-        error?: string;
-      }>(res);
+      if (!auth.currentUser) {
+        await signInWithGoogle();
+      }
+      const data = await getOrderDetailsForCustomer(invoiceNumber);
       if (!data) {
         setOrder(null);
-        setError('تتبع الطلبات والتحقق من الإيصالات يتطلبان تشغيل خادم المتجر المستقل.');
-        return;
-      }
-      if (!res.ok || !data.order) {
-        setOrder(null);
-        setError(data.error || 'تعذر العثور على الطلب.');
+        setError('تعذر العثور على هذا الطلب. تحقق من رقم الطلب أو الحساب المسجّل به.');
         return;
       }
       setOrder(data.order);
-      if (data.bankAccount) setActiveBankAccount(data.bankAccount);
-    } catch {
-      setError('حدث خطأ أثناء الاتصال بالخادم.');
+      setActiveBankAccount(data.bankAccount);
+    } catch (err) {
+      setOrder(null);
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر الاستعلام عن حالة الطلب.'
+      );
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleResendLinks = async () => {
-    if (!order) return;
-    setError('');
-    setInfoMessage('');
-    setResending(true);
-    try {
-      const res = await fetch('/api/orders/resend-link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          invoiceNumber: order.invoiceNumber,
-          customerEmail: order.customerEmail,
-        }),
-      });
-      const data = await safeParseJson<{
-        order?: OrderPublicStatus;
-        message?: string;
-        error?: string;
-      }>(res);
-      if (!data) {
-        setError('إعادة إصدار روابط التحميل تتطلب تشغيل خادم المتجر المستقل.');
-        return;
-      }
-      if (!res.ok || !data.order) {
-        setError(data.error || 'تعذر إعادة إرسال الرابط.');
-        return;
-      }
-      setOrder(data.order);
-      setInfoMessage(data.message || 'تم تجديد روابط التحميل المؤقتة بنجاح.');
-    } catch {
-      setError('حدث خطأ أثناء تجديد الروابط.');
-    } finally {
-      setResending(false);
     }
   };
 
@@ -150,7 +161,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
               تتبع الطلب، رفع الإيصال، وتحميل الكتاب
             </h2>
             <p className="text-xs text-[#B8B0A0] mt-1">
-              أدخل رقم الطلب والبريد الإلكتروني لرفع إيصال التحويل البنكي أو متابعة الاعتماد وتحميل نسختك الرقمية.
+              سجّل الدخول بحساب Google المرتبط بطلبك لعرض طلباتك ورفع الإيصال أو تحميل نسختك الرقمية.
             </p>
           </div>
           <button
@@ -163,48 +174,77 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleLookup} className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label htmlFor="track-invoice" className="block text-xs font-semibold text-[#F5F0E6] mb-1">
-              رقم الطلب
-            </label>
-            <input
-              id="track-invoice"
-              type="text"
-              required
-              dir="ltr"
-              value={invoiceNumber}
-              onChange={(e) => setInvoiceNumber(e.target.value)}
-              placeholder="MP-20261128-XXXXXX"
-              className="w-full rounded-lg bg-[#0D0F12] border border-[#F5F0E6]/15 px-3 py-2.5 text-sm text-[#F5F0E6] text-left font-montserrat"
-            />
-          </div>
-          <div>
-            <label htmlFor="track-email" className="block text-xs font-semibold text-[#F5F0E6] mb-1">
-              البريد الإلكتروني
-            </label>
-            <input
-              id="track-email"
-              type="email"
-              required
-              dir="ltr"
-              value={customerEmail}
-              onChange={(e) => setCustomerEmail(e.target.value)}
-              placeholder="name@example.com"
-              className="w-full rounded-lg bg-[#0D0F12] border border-[#F5F0E6]/15 px-3 py-2.5 text-sm text-[#F5F0E6] text-left"
-            />
-          </div>
-          <div className="sm:col-span-2">
+        {/* Google Sign-In Gate / Signed-In Bar */}
+        {!currentUser ? (
+          <div className="mt-5 rounded-xl bg-[#15181E] border border-[#D4AF37]/30 p-5 text-center space-y-3">
+            <p className="text-xs leading-relaxed text-[#B8B0A0]">
+              لحماية خصوصية طلباتك وإيصالات التحويل وروابط الكتب الرقمية، يلزم تسجيل الدخول بحساب Google لعرض طلباتك.
+            </p>
             <button
-              type="submit"
-              disabled={loading}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#D94E28] hover:bg-[#E55C36] px-5 py-3 text-sm font-bold text-[#F5F0E6] transition-colors cursor-pointer disabled:opacity-50"
+              type="button"
+              onClick={handleGoogleSignIn}
+              disabled={signingIn}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D94E28] hover:bg-[#E55C36] px-5 py-3 text-xs sm:text-sm font-bold text-[#F5F0E6] cursor-pointer disabled:opacity-50"
             >
-              <Search className="h-4 w-4" />
-              {loading ? 'جاري البحث...' : 'استعلام عن حالة الطلب'}
+              <LogIn className="h-4 w-4" />
+              {signingIn ? 'جاري تسجيل الدخول...' : 'تسجيل الدخول بحساب Google'}
             </button>
           </div>
-        </form>
+        ) : (
+          <div className="mt-4 space-y-4">
+            {myOrders.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-[#D4AF37]">طلباتك المسجّلة:</p>
+                <div className="flex flex-wrap gap-2">
+                  {myOrders.map((o) => (
+                    <button
+                      key={o.invoiceNumber}
+                      type="button"
+                      onClick={() => {
+                        setOrder(o);
+                        setInvoiceNumber(o.invoiceNumber);
+                        setError('');
+                      }}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-montserrat border transition-colors cursor-pointer ${
+                        order?.invoiceNumber === o.invoiceNumber
+                          ? 'bg-[#D94E28] text-[#F5F0E6] border-[#D94E28]'
+                          : 'bg-[#0D0F12] text-[#B8B0A0] border-[#F5F0E6]/15 hover:text-[#F5F0E6]'
+                      }`}
+                    >
+                      <bdi dir="ltr">{o.invoiceNumber}</bdi>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleLookup} className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="sm:col-span-2">
+                <label htmlFor="track-invoice" className="block text-xs font-semibold text-[#F5F0E6] mb-1">
+                  البحث برقم الطلب
+                </label>
+                <input
+                  id="track-invoice"
+                  type="text"
+                  required
+                  dir="ltr"
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                  placeholder="MP-20261130-XXXXXX"
+                  className="w-full rounded-lg bg-[#0D0F12] border border-[#F5F0E6]/15 px-3 py-2.5 text-sm text-[#F5F0E6] text-left font-montserrat"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={loading}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#D94E28] hover:bg-[#E55C36] px-5 py-2.5 text-sm font-bold text-[#F5F0E6] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Search className="h-4 w-4" />
+                {loading ? 'جاري البحث...' : 'استعلام'}
+              </button>
+            </form>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="mt-4 rounded-xl bg-[#D94E28]/15 border border-[#D94E28]/50 p-3.5 flex items-center gap-2 text-xs text-[#F5A894]">
@@ -274,6 +314,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                     setOrder(updated);
                     setInfoMessage(msg);
                     setError('');
+                    void loadMyOrders();
                   }}
                 />
               </div>
@@ -289,6 +330,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                     setOrder(updated);
                     setInfoMessage(msg);
                     setError('');
+                    void loadMyOrders();
                   }}
                 />
               </div>
@@ -314,6 +356,7 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                     setOrder(updated);
                     setInfoMessage(msg);
                     setError('');
+                    void loadMyOrders();
                   }}
                 />
               </div>
@@ -326,43 +369,60 @@ export const OrderTrackerModal: React.FC<OrderTrackerModalProps> = ({
                   <h3 className="text-sm font-bold text-[#D4AF37]">روابط التحميل المؤقتة والآمنة</h3>
                   <button
                     type="button"
-                    onClick={handleResendLinks}
-                    disabled={resending}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37] hover:underline cursor-pointer disabled:opacity-50"
+                    onClick={async () => {
+                      const refreshed = await getOrderDetailsForCustomer(order.invoiceNumber);
+                      if (refreshed) {
+                        setOrder(refreshed.order);
+                        setInfoMessage('تم تحديث حالة الروابط بنجاح.');
+                      }
+                    }}
+                    className="text-xs font-semibold text-[#D4AF37] hover:underline cursor-pointer"
                   >
-                    {resending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Mail className="h-3.5 w-3.5" />}
-                    إعادة إصدار وإرسال الرابط
+                    تحديث الروابط
                   </button>
                 </div>
 
-                {order.downloads.map((dl, idx) => (
-                  <div
-                    key={`${dl.bookId}-${dl.format}-${idx}`}
-                    className="rounded-xl bg-[#15181E] border border-[#F5F0E6]/10 p-4 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-[#F5F0E6]">
-                        {dl.bookTitle} · <bdi dir="ltr" className="font-montserrat">{dl.format.toUpperCase()}</bdi>
-                      </p>
-                      {dl.available ? (
-                        <p className="text-[11px] text-[#B8B0A0] mt-0.5">
-                          صالح حتى {dl.expiresAt ? new Date(dl.expiresAt).toLocaleString('ar-SA') : '—'} · المتبقي {dl.remainingDownloads ?? 0} تحميلات
+                {order.downloads.length === 0 ? (
+                  <p className="text-xs text-amber-300">
+                    تم اعتماد الطلب؛ إذا لم يظهر رابط الصيغة المطلوبة بعد، سيظهر فور تفعيله من مدير المتجر.
+                  </p>
+                ) : (
+                  order.downloads.map((dl, idx) => (
+                    <div
+                      key={`${dl.bookId}-${dl.format}-${idx}`}
+                      className="rounded-xl bg-[#15181E] border border-[#F5F0E6]/10 p-4 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div>
+                        <p className="text-sm font-bold text-[#F5F0E6]">
+                          {dl.bookTitle} · <bdi dir="ltr" className="font-montserrat">{dl.format.toUpperCase()}</bdi>
                         </p>
-                      ) : (
-                        <p className="text-xs text-amber-300 mt-0.5">{dl.reason}</p>
+                        {dl.available ? (
+                          <p className="text-[11px] text-[#B8B0A0] mt-0.5">
+                            صالح حتى {dl.expiresAt ? new Date(dl.expiresAt).toLocaleString('ar-SA') : '—'} · المتبقي {dl.remainingDownloads ?? 0} تحميلات
+                          </p>
+                        ) : (
+                          <p className="text-xs text-amber-300 mt-0.5">{dl.reason}</p>
+                        )}
+                      </div>
+                      {dl.available && dl.downloadUrl && (
+                        <a
+                          href={dl.downloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            void recordCustomerBookDownload(order, dl).then((updated) => {
+                              if (updated) setOrder(updated);
+                            });
+                          }}
+                          className="inline-flex items-center gap-2 rounded-lg bg-[#D94E28] hover:bg-[#E55C36] px-4 py-2 text-xs font-bold text-[#F5F0E6] transition-colors"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          تحميل <bdi dir="ltr">{dl.format.toUpperCase()}</bdi>
+                        </a>
                       )}
                     </div>
-                    {dl.available && dl.downloadUrl && (
-                      <a
-                        href={dl.downloadUrl}
-                        className="inline-flex items-center gap-2 rounded-lg bg-[#D94E28] hover:bg-[#E55C36] px-4 py-2 text-xs font-bold text-[#F5F0E6] transition-colors"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        تحميل <bdi dir="ltr">{dl.format.toUpperCase()}</bdi>
-                      </a>
-                    )}
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             )}
           </div>

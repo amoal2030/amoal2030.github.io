@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Building2,
+  CheckCircle2,
   Download,
+  LogIn,
   Minus,
   Plus,
   ShoppingBag,
@@ -9,6 +11,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   BankAccountSettings,
   Book,
@@ -20,7 +23,13 @@ import type {
   PaymentMethodInfo,
 } from '../types/store';
 import { calculateOrderTotalsSar, formatMoney } from '../utils/pricing';
-import { safeParseJson } from '../utils/staticFallback';
+import { auth } from '../lib/firebase';
+import {
+  createOrderInFirestore,
+  recordCustomerBookDownload,
+  signInWithGoogle,
+  validateCouponInFirestore,
+} from '../services/firebaseStore';
 import {
   BankDetailsBox,
   ReceiptSubmittedNotice,
@@ -63,14 +72,28 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
   const [couponError, setCouponError] = useState('');
   const [couponLoading, setCouponLoading] = useState(false);
 
-  const [customerName, setCustomerName] = useState('');
-  const [customerEmail, setCustomerEmail] = useState('');
+  const [currentUser, setCurrentUser] = useState<User | null>(() => auth.currentUser);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [customerName, setCustomerName] = useState(() => auth.currentUser?.displayName || '');
+  const [customerEmail, setCustomerEmail] = useState(() => auth.currentUser?.email || '');
   const [customerPhone, setCustomerPhone] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [createdOrder, setCreatedOrder] = useState<OrderPublicStatus | null>(null);
   const [activeBankAccount, setActiveBankAccount] = useState<BankAccountSettings>(bankAccount);
   const [receiptSuccessMessage, setReceiptSuccessMessage] = useState('');
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setCurrentUser(u);
+      if (u) {
+        setCustomerName((prev) => prev || u.displayName || '');
+        setCustomerEmail((prev) => prev || u.email || '');
+      }
+    });
+    return unsub;
+  }, []);
 
   if (!isOpen) return null;
 
@@ -92,23 +115,31 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
       : null
   );
 
+  const handleGoogleSignIn = async () => {
+    setFormError('');
+    setSigningIn(true);
+    try {
+      const u = await signInWithGoogle();
+      setCustomerName((prev) => prev || u.displayName || '');
+      setCustomerEmail((prev) => prev || u.email || '');
+    } catch (err) {
+      setFormError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر تسجيل الدخول بحساب Google. يرجى المحاولة مجددًا.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
   const handleApplyCoupon = async (e: React.FormEvent) => {
     e.preventDefault();
     setCouponError('');
     if (!couponCode.trim()) return;
     setCouponLoading(true);
     try {
-      const res = await fetch('/api/coupons/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: couponCode.trim() }),
-      });
-      const data = await safeParseJson<CouponValidationResult>(res);
-      if (!data) {
-        setAppliedCoupon(null);
-        setCouponError('خدمة التحقق من رموز الخصم تتطلب تشغيل خادم المتجر المستقل.');
-        return;
-      }
+      const data = await validateCouponInFirestore(couponCode);
       if (data.valid) {
         setAppliedCoupon(data);
       } else {
@@ -137,46 +168,30 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/orders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          customerEmail: customerEmail.trim(),
-          customerPhone: customerPhone.trim(),
-          currency,
-          couponCode: appliedCoupon?.valid ? appliedCoupon.code : undefined,
-          items: cartLines.map((l) => ({ bookId: l.book.id, quantity: l.quantity })),
-        }),
+      if (!auth.currentUser) {
+        await signInWithGoogle();
+      }
+      const data = await createOrderInFirestore({
+        customerName: customerName.trim(),
+        customerEmail: customerEmail.trim(),
+        customerPhone: customerPhone.trim(),
+        currency,
+        couponCode: appliedCoupon?.valid ? appliedCoupon.code : undefined,
+        items: cartLines.map((l) => ({ bookId: l.book.id, quantity: l.quantity })),
       });
-      const data = await safeParseJson<{
-        order?: OrderPublicStatus;
-        bankAccount?: BankAccountSettings;
-        error?: string;
-      }>(res);
-      if (!data) {
-        setFormError(
-          'تعذر إتمام الطلب لأن هذه الواجهة تعمل على استضافة ساكنة (GitHub Pages) دون خادم خلفي. يتطلب إنشاء الطلبات والتحويل البنكي تشغيل خادم المتجر المستقل.'
-        );
-        return;
-      }
-      if (!res.ok || !data.order) {
-        setFormError(data.error || 'تعذر إنشاء الطلب.');
-        return;
-      }
 
       setCreatedOrder(data.order);
-      if (data.bankAccount) {
-        setActiveBankAccount(data.bankAccount);
-      } else {
-        setActiveBankAccount(bankAccount);
-      }
+      setActiveBankAccount(data.bankAccount || bankAccount);
       setReceiptSuccessMessage('');
       onOrderCreated(data.order);
       onClearCart();
       setStep('result');
-    } catch {
-      setFormError('حدث خطأ في الاتصال بالخادم. يرجى المحاولة مجددًا.');
+    } catch (err) {
+      setFormError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'حدث خطأ أثناء إنشاء الطلب. يرجى المحاولة مجددًا.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -354,9 +369,39 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                   <p>
                     بعد إنشاء الطلب سيظهر لك رقم طلب فريد وبيانات الحساب البنكي ({bankAccount.bankName})
                     لإتمام التحويل ثم رفع صورة الإيصال. بعد تحقق الإدارة من وصول المبلغ فعليًا،
-                    يُرسل إليك رابط تحميل مؤقت وآمن للكتاب.
+                    يتفعّل لك رابط التحميل المؤقت والآمن فورًا داخل صفحة تتبع الطلب.
                   </p>
                 </div>
+              </div>
+
+              {/* Google Account Auth Gate */}
+              <div className="rounded-xl bg-[#0D0F12]/90 border border-[#F5F0E6]/12 p-3.5 flex flex-wrap items-center justify-between gap-3">
+                {currentUser ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-300">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>
+                      مسجّل بحساب:{' '}
+                      <bdi dir="ltr" className="font-montserrat font-semibold">
+                        {currentUser.email}
+                      </bdi>
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-xs text-[#B8B0A0]">
+                      يتطلب حفظ طلبك ورفع الإيصال بأمان تسجيل الدخول بحساب Google.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={signingIn}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/10 px-3 py-1.5 text-xs font-bold text-[#D4AF37] hover:bg-[#D4AF37]/20 cursor-pointer disabled:opacity-50"
+                    >
+                      <LogIn className="h-3.5 w-3.5" />
+                      {signingIn ? 'جاري الدخول...' : 'تسجيل الدخول بحساب Google'}
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="space-y-4">
@@ -534,6 +579,13 @@ export const CartCheckoutDrawer: React.FC<CartCheckoutDrawerProps> = ({
                       {d.available && d.downloadUrl && (
                         <a
                           href={d.downloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            void recordCustomerBookDownload(createdOrder, d).then((updated) => {
+                              if (updated) setCreatedOrder(updated);
+                            });
+                          }}
                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#D94E28] px-3.5 py-2 text-xs font-bold text-[#F5F0E6]"
                         >
                           <Download className="h-3.5 w-3.5" />

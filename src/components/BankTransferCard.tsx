@@ -10,6 +10,7 @@ import {
   Clock,
 } from 'lucide-react';
 import type { BankAccountSettings, OrderPublicStatus } from '../types/store';
+import { uploadReceiptToFirestore } from '../services/firebaseStore';
 
 interface BankDetailsBoxProps {
   bankAccount: BankAccountSettings;
@@ -164,34 +165,19 @@ export const ReceiptUploadForm: React.FC<ReceiptUploadFormProps> = ({
 
     setUploading(true);
     try {
-      const fd = new FormData();
-      fd.append('customerEmail', order.customerEmail);
-      fd.append('receiptNote', receiptNote.trim());
-      fd.append('receipt', selectedFile);
-
-      const res = await fetch(`/api/orders/${encodeURIComponent(order.invoiceNumber)}/receipt`, {
-        method: 'POST',
-        body: fd,
-      });
-      const data = (await res.json()) as {
-        order?: OrderPublicStatus;
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok || !data.order) {
-        setError(data.error || 'تعذر رفع إيصال التحويل. يرجى التحقق من الملف والمحاولة مجددًا.');
-        return;
-      }
-
+      const updatedOrder = await uploadReceiptToFirestore(order, selectedFile, receiptNote);
       setSelectedFile(null);
       setReceiptNote('');
       onUploaded(
-        data.order,
-        data.message ||
-          'تم استلام صورة إيصال التحويل بنجاح وبانتظار مراجعة الإدارة والتحقق من وصول المبلغ.'
+        updatedOrder,
+        'تم استلام صورة إيصال التحويل بنجاح وحفظها بأمان، وبانتظار مراجعة الإدارة والتحقق من وصول المبلغ.'
       );
-    } catch {
-      setError('حدث خطأ أثناء رفع الإيصال. يرجى المحاولة مرة أخرى.');
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'حدث خطأ أثناء رفع الإيصال. يرجى المحاولة مرة أخرى.'
+      );
     } finally {
       setUploading(false);
     }
@@ -215,7 +201,7 @@ export const ReceiptUploadForm: React.FC<ReceiptUploadFormProps> = ({
           JPG / PNG / WebP / PDF
         </bdi>
         ). <strong className="text-[#F5F0E6]">تنبيه:</strong> لا يُعدّ الطلب مدفوعًا بمجرد رفع
-        الإيصال؛ إذ يتحقق مدير المتجر أولًا من وصول المبلغ فعليًا ثم يرسل لك رابط التحميل المؤقت.
+        الإيصال؛ إذ يتحقق مدير المتجر أولًا من وصول المبلغ فعليًا ثم يفعّل لك رابط التحميل المؤقت.
       </p>
 
       <div>
@@ -228,8 +214,8 @@ export const ReceiptUploadForm: React.FC<ReceiptUploadFormProps> = ({
             {selectedFile ? selectedFile.name : 'اضغط لاختيار صورة إيصال التحويل'}
           </span>
           <span className="text-[11px] text-[#B8B0A0]">
-            الحد الأقصى <bdi dir="ltr">8 MB</bdi> · صيغ{' '}
-            <bdi dir="ltr">JPG, PNG, WebP, PDF</bdi>
+            ضغط تلقائي لصور <bdi dir="ltr">JPG, PNG, WebP</bdi> · أو{' '}
+            <bdi dir="ltr">PDF</bdi> حتى <bdi dir="ltr">420 KB</bdi>
           </span>
           <input
             id={`${idPrefix}-file-input`}

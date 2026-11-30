@@ -29,7 +29,7 @@ import {
   calculateSavingsPercent,
   formatMoney,
 } from './utils/pricing';
-import { STATIC_STOREFRONT_FALLBACK, safeParseJson } from './utils/staticFallback';
+import { fetchStorefrontFromFirebase } from './services/firebaseStore';
 
 const CART_STORAGE_KEY = 'matepage_cart_v1';
 
@@ -49,7 +49,6 @@ export default function App() {
   );
 
   const [storefront, setStorefront] = useState<StorefrontPayload | null>(null);
-  const [staticDemoMode, setStaticDemoMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
@@ -79,13 +78,8 @@ export default function App() {
 
   const fetchStorefront = useCallback(async () => {
     try {
-      const res = await fetch('/api/storefront');
-      const data = res.ok ? await safeParseJson<StorefrontPayload>(res) : null;
-      if (!data || !Array.isArray(data.books)) {
-        throw new Error('Storefront backend unavailable');
-      }
+      const data = await fetchStorefrontFromFirebase();
       setStorefront(data);
-      setStaticDemoMode(false);
       setLoadError('');
       if (data.books.length > 0) {
         setSelectedBookId((prev) =>
@@ -95,14 +89,9 @@ export default function App() {
       if (data.faqs.length > 0) {
         setOpenFaqId((prev) => prev ?? data.faqs[0].id);
       }
-    } catch {
-      // On static hosting (e.g. GitHub Pages) without the Express backend,
-      // render the public catalog & interactive chess puzzles instead of a blank error screen.
-      setStorefront(STATIC_STOREFRONT_FALLBACK);
-      setStaticDemoMode(true);
-      setLoadError('');
-      setSelectedBookId((prev) => prev ?? STATIC_STOREFRONT_FALLBACK.books[0]?.id ?? null);
-      setOpenFaqId((prev) => prev ?? STATIC_STOREFRONT_FALLBACK.faqs[0]?.id ?? null);
+    } catch (err) {
+      console.error(err);
+      setLoadError('تعذر الاتصال بقاعدة بيانات المتجر حاليًا. يرجى المحاولة مرة أخرى.');
     } finally {
       setLoading(false);
     }
@@ -697,11 +686,6 @@ export default function App() {
               </div>
               <p className="text-[11px] text-[#B8B0A0] leading-relaxed">
                 عند إتمام الطلب تظهر بيانات الحساب البنكي لرفع صورة إيصال التحويل، ويُصدر رابط التحميل المؤقت والآمن فور التحقق الفعلي من وصول المبلغ.
-                {staticDemoMode && (
-                  <span className="block mt-1.5 text-[#D4AF37]/85">
-                    ملاحظة: هذه المعاينة الساكنة لا تتصل بخادم حاليًا؛ يتطلب إتمام الطلبات ولوحة الإدارة تشغيل الخادم المستقل.
-                  </span>
-                )}
               </p>
             </div>
           </div>

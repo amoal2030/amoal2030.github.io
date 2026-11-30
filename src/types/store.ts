@@ -36,6 +36,17 @@ export interface BookFileMeta {
   uploadedAt: string;
 }
 
+export interface BookDeliverySource {
+  bookId: number;
+  pdfUrl: string;
+  pdfFileName: string;
+  pdfSizeBytes: number;
+  epubUrl: string;
+  epubFileName: string;
+  epubSizeBytes: number;
+  updatedAt?: string;
+}
+
 export interface Book {
   id: number;
   slug: string;
@@ -91,6 +102,7 @@ export interface StorefrontPayload {
   faqs: FaqItem[];
   settings: StoreSettings;
   payment: PaymentMethodInfo;
+  needsAdminSeed?: boolean;
 }
 
 export interface CartItem {
@@ -107,6 +119,7 @@ export interface CouponValidationResult {
 }
 
 export interface DownloadGrant {
+  grantId?: string;
   format: 'pdf' | 'epub';
   bookId: number;
   bookTitle: string;
@@ -134,6 +147,7 @@ export type OrderStatus =
 
 export interface OrderPublicStatus {
   invoiceNumber: string;
+  customerUid?: string;
   status: OrderStatus;
   statusLabelAr: string;
   customerName: string;

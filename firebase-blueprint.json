@@ -1,0 +1,325 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Administrator role."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["role", "createdAt"]
+    },
+    "Book": {
+      "title": "Book",
+      "description": "Public catalog metadata for an e-book sold on MATE PAGE.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "slug": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "subtitle": { "type": "string", "maxLength": 300 },
+        "author": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "translator": { "type": "string", "maxLength": 150 },
+        "description": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "priceSar": { "type": "number" },
+        "compareAtPriceSar": { "type": "number" },
+        "pagesCount": { "type": "integer" },
+        "language": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "edition": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "featured": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "coverImageUrl": { "type": "string", "maxLength": 600000 },
+        "features": { "type": "array" },
+        "chapters": { "type": "array" },
+        "availableFormats": { "type": "array" },
+        "filesMeta": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "slug",
+        "title",
+        "author",
+        "description",
+        "priceSar",
+        "pagesCount",
+        "language",
+        "edition",
+        "featured",
+        "active",
+        "features",
+        "chapters",
+        "availableFormats",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookDeliverySource": {
+      "title": "BookDeliverySource",
+      "description": "Admin-only private digital delivery URLs and file metadata for a book.",
+      "type": "object",
+      "properties": {
+        "bookId": { "type": "integer" },
+        "pdfUrl": { "type": "string", "maxLength": 1000 },
+        "pdfFileName": { "type": "string", "maxLength": 200 },
+        "pdfSizeBytes": { "type": "integer" },
+        "epubUrl": { "type": "string", "maxLength": 1000 },
+        "epubFileName": { "type": "string", "maxLength": 200 },
+        "epubSizeBytes": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bookId", "updatedAt"]
+    },
+    "FaqItem": {
+      "title": "FaqItem",
+      "description": "Storefront frequently asked question item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "question": { "type": "string", "minLength": 3, "maxLength": 400 },
+        "answer": { "type": "string", "minLength": 3, "maxLength": 2000 },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "question", "answer", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Public storefront, currency rates, download limits, and bank account settings.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "contactEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "contactPhone": { "type": "string", "maxLength": 50 },
+        "twitterHandle": { "type": "string", "maxLength": 80 },
+        "supportHours": { "type": "string", "maxLength": 200 },
+        "downloadLinkExpiryHours": { "type": "integer" },
+        "maxDownloadsPerToken": { "type": "integer" },
+        "maxResendsPerOrder": { "type": "integer" },
+        "bankAccount": { "type": "object" },
+        "currencies": { "type": "object" },
+        "paymentProvider": { "type": "string", "enum": ["bank_transfer"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "storeName",
+        "contactEmail",
+        "downloadLinkExpiryHours",
+        "maxDownloadsPerToken",
+        "maxResendsPerOrder",
+        "bankAccount",
+        "currencies",
+        "updatedAt"
+      ]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Discount coupon document keyed by uppercase code.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "discountType": { "type": "string", "enum": ["percent", "fixed_sar"] },
+        "discountValue": { "type": "number" },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "discountType", "discountValue", "active", "usesCount", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer bank transfer order keyed by invoiceNumber.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "invoiceNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting_transfer", "receipt_submitted", "paid", "rejected", "refunded"]
+        },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "currency": { "type": "string", "enum": ["SAR", "USD", "AED"] },
+        "subtotalSar": { "type": "number" },
+        "discountSar": { "type": "number" },
+        "totalSar": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 40 },
+        "paymentProvider": { "type": "string", "enum": ["bank_transfer"] },
+        "hasReceipt": { "type": "boolean" },
+        "receiptUploadedAt": { "type": "string", "format": "date-time" },
+        "receiptNote": { "type": "string", "maxLength": 500 },
+        "receiptOriginalName": { "type": "string", "maxLength": 200 },
+        "receiptMimeType": { "type": "string", "maxLength": 80 },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "verificationReference": { "type": "string", "maxLength": 200 },
+        "resendCount": { "type": "integer" },
+        "downloadEventsCount": { "type": "integer" },
+        "items": { "type": "array" },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "invoiceNumber",
+        "customerUid",
+        "status",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "currency",
+        "subtotalSar",
+        "discountSar",
+        "totalSar",
+        "paymentProvider",
+        "hasReceipt",
+        "resendCount",
+        "downloadEventsCount",
+        "items",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrivateReceipt": {
+      "title": "PrivateReceipt",
+      "description": "Private compressed bank transfer receipt stored under an order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "originalName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "application/pdf"]
+        },
+        "sizeBytes": { "type": "integer" },
+        "dataUrl": { "type": "string", "minLength": 10, "maxLength": 750000 },
+        "receiptNote": { "type": "string", "maxLength": 500 },
+        "uploadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "customerUid", "originalName", "mimeType", "sizeBytes", "dataUrl", "uploadedAt"]
+    },
+    "DownloadGrant": {
+      "title": "DownloadGrant",
+      "description": "Admin-issued temporary download grant unlocked only after bank transfer approval.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bookId": { "type": "integer" },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "format": { "type": "string", "enum": ["pdf", "epub"] },
+        "deliveryUrl": { "type": "string", "maxLength": 1000 },
+        "maxDownloads": { "type": "integer" },
+        "downloadsCount": { "type": "integer" },
+        "revoked": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "orderId",
+        "customerUid",
+        "bookId",
+        "bookTitle",
+        "format",
+        "maxDownloads",
+        "downloadsCount",
+        "revoked",
+        "expiresAt",
+        "issuedAt",
+        "updatedAt"
+      ]
+    },
+    "DownloadLog": {
+      "title": "DownloadLog",
+      "description": "Audit log entry recorded when a paid buyer accesses a licensed format.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "invoiceNumber": { "type": "string", "minLength": 6, "maxLength": 64 },
+        "customerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "customerEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "bookId": { "type": "integer" },
+        "bookTitle": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "format": { "type": "string", "enum": ["pdf", "epub"] },
+        "downloadedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderId", "invoiceNumber", "customerUid", "customerEmail", "bookId", "bookTitle", "format", "downloadedAt"]
+    },
+    "HealthCheck": {
+      "title": "HealthCheck",
+      "description": "Read-only connection check document.",
+      "type": "object",
+      "properties": {
+        "ok": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/HealthCheck" },
+      "description": "Public server connection health-check probe document."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin RBAC registry."
+    },
+    "/books/{bookId}": {
+      "schema": { "$ref": "#/entities/Book" },
+      "description": "Storefront e-book catalog (active books are public; inactive books are admin-only)."
+    },
+    "/book_delivery_sources/{bookId}": {
+      "schema": { "$ref": "#/entities/BookDeliverySource" },
+      "description": "Private admin-only book delivery links (never readable by customers or public)."
+    },
+    "/faqs/{faqId}": {
+      "schema": { "$ref": "#/entities/FaqItem" },
+      "description": "Public storefront FAQs."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Store settings (public doc 'public' for storefront/bank details; 'admin_meta' restricted to admin)."
+    },
+    "/coupons/{couponId}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Discount coupons (get by exact code permitted; list & write restricted to admin)."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Customer bank transfer orders keyed by invoiceNumber; strictly isolated to owner UID or admin."
+    },
+    "/orders/{orderId}/private_receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/PrivateReceipt" },
+      "description": "Private compressed bank transfer receipts isolated under parent order."
+    },
+    "/orders/{orderId}/download_grants/{grantId}": {
+      "schema": { "$ref": "#/entities/DownloadGrant" },
+      "description": "Admin-issued temporary download grants unlocked only once parent order is paid."
+    },
+    "/download_logs/{logId}": {
+      "schema": { "$ref": "#/entities/DownloadLog" },
+      "description": "Download audit log entries."
+    }
+  }
+}

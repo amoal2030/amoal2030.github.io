@@ -1,0 +1,596 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Helpers
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // List-safe admin identity check (zero DB reads in allow list)
+    function isBootstrapAdminToken() {
+      return isVerifiedUser() && request.auth.token.email == 'amoal2030@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'amoal2030@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['role', 'createdAt'])
+        && data.keys().hasOnly(['role', 'email', 'createdAt'])
+        && data.role == 'admin'
+        && isOptionalString(data.get('email', null), 200)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBook(data) {
+      return data.keys().hasAll([
+          'id', 'slug', 'title', 'author', 'description', 'priceSar',
+          'pagesCount', 'language', 'edition', 'featured', 'active',
+          'features', 'chapters', 'availableFormats', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slug', 'title', 'subtitle', 'author', 'translator', 'description',
+          'priceSar', 'compareAtPriceSar', 'pagesCount', 'language', 'edition',
+          'featured', 'active', 'coverImageUrl', 'features', 'chapters',
+          'availableFormats', 'filesMeta', 'createdAt', 'updatedAt'
+        ])
+        && data.id is int && data.id >= 1
+        && isNonEmptyString(data.slug, 1, 120)
+        && isNonEmptyString(data.title, 1, 200)
+        && isOptionalString(data.get('subtitle', ''), 300)
+        && isNonEmptyString(data.author, 1, 150)
+        && isOptionalString(data.get('translator', ''), 150)
+        && isNonEmptyString(data.description, 1, 4000)
+        && (data.priceSar is int || data.priceSar is float) && data.priceSar >= 0 && data.priceSar <= 100000
+        && (data.get('compareAtPriceSar', null) == null || ((data.compareAtPriceSar is int || data.compareAtPriceSar is float) && data.compareAtPriceSar >= 0 && data.compareAtPriceSar <= 100000))
+        && data.pagesCount is int && data.pagesCount >= 1 && data.pagesCount <= 10000
+        && isNonEmptyString(data.language, 1, 60)
+        && isNonEmptyString(data.edition, 1, 120)
+        && data.featured is bool
+        && data.active is bool
+        && isOptionalString(data.get('coverImageUrl', null), 600000)
+        && data.features is list && data.features.size() <= 12
+        && (data.features.size() == 0 || data.features[0] is map)
+        && data.chapters is list && data.chapters.size() <= 30
+        && (data.chapters.size() == 0 || data.chapters[0] is map)
+        && data.availableFormats is list && data.availableFormats.size() <= 4
+        && (data.availableFormats.size() == 0 || data.availableFormats.hasOnly(['pdf', 'epub']))
+        && (data.get('filesMeta', null) == null || (data.filesMeta is list && data.filesMeta.size() <= 4 && (data.filesMeta.size() == 0 || data.filesMeta[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookDeliverySource(data) {
+      return data.keys().hasAll(['bookId', 'updatedAt'])
+        && data.keys().hasOnly([
+          'bookId', 'pdfUrl', 'pdfFileName', 'pdfSizeBytes',
+          'epubUrl', 'epubFileName', 'epubSizeBytes', 'updatedAt'
+        ])
+        && data.bookId is int && data.bookId >= 1
+        && isOptionalString(data.get('pdfUrl', null), 1000)
+        && isOptionalString(data.get('pdfFileName', null), 200)
+        && (data.get('pdfSizeBytes', null) == null || (data.pdfSizeBytes is int && data.pdfSizeBytes >= 0))
+        && isOptionalString(data.get('epubUrl', null), 1000)
+        && isOptionalString(data.get('epubFileName', null), 200)
+        && (data.get('epubSizeBytes', null) == null || (data.epubSizeBytes is int && data.epubSizeBytes >= 0))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFaq(data) {
+      return data.keys().hasAll(['id', 'question', 'answer', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'question', 'answer', 'sortOrder', 'createdAt', 'updatedAt'])
+        && data.id is int && data.id >= 1
+        && isNonEmptyString(data.question, 3, 400)
+        && isNonEmptyString(data.answer, 3, 2000)
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll([
+          'storeName', 'contactEmail', 'downloadLinkExpiryHours',
+          'maxDownloadsPerToken', 'maxResendsPerOrder', 'bankAccount',
+          'currencies', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'storeName', 'contactEmail', 'contactPhone', 'twitterHandle',
+          'supportHours', 'downloadLinkExpiryHours', 'maxDownloadsPerToken',
+          'maxResendsPerOrder', 'bankAccount', 'currencies', 'paymentProvider', 'updatedAt'
+        ])
+        && isNonEmptyString(data.storeName, 1, 120)
+        && isNonEmptyString(data.contactEmail, 3, 200)
+        && isOptionalString(data.get('contactPhone', ''), 50)
+        && isOptionalString(data.get('twitterHandle', ''), 80)
+        && isOptionalString(data.get('supportHours', ''), 200)
+        && data.downloadLinkExpiryHours is int && data.downloadLinkExpiryHours >= 1 && data.downloadLinkExpiryHours <= 8760
+        && data.maxDownloadsPerToken is int && data.maxDownloadsPerToken >= 1 && data.maxDownloadsPerToken <= 100
+        && data.maxResendsPerOrder is int && data.maxResendsPerOrder >= 0 && data.maxResendsPerOrder <= 100
+        && data.bankAccount is map
+        && data.bankAccount.keys().hasAll(['bankName', 'accountHolder', 'iban'])
+        && data.bankAccount.keys().hasOnly(['bankName', 'accountHolder', 'iban', 'accountNumber', 'transferNotes'])
+        && isNonEmptyString(data.bankAccount.bankName, 1, 120)
+        && isNonEmptyString(data.bankAccount.accountHolder, 1, 150)
+        && isNonEmptyString(data.bankAccount.iban, 4, 60)
+        && isOptionalString(data.bankAccount.get('accountNumber', ''), 60)
+        && isOptionalString(data.bankAccount.get('transferNotes', ''), 500)
+        && data.currencies is map
+        && data.currencies.keys().hasAll(['SAR', 'USD', 'AED'])
+        && data.currencies.keys().hasOnly(['SAR', 'USD', 'AED'])
+        && data.currencies.SAR is map
+        && data.currencies.USD is map
+        && data.currencies.AED is map
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(item) {
+      return item is map
+        && item.keys().hasAll(['bookId', 'bookTitle', 'quantity', 'unitPriceSar', 'lineTotalSar'])
+        && item.keys().hasOnly(['bookId', 'bookTitle', 'quantity', 'unitPriceSar', 'lineTotalSar'])
+        && item.bookId is int && item.bookId >= 1
+        && isNonEmptyString(item.bookTitle, 1, 200)
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 20
+        && (item.unitPriceSar is int || item.unitPriceSar is float) && item.unitPriceSar >= 0
+        && (item.lineTotalSar is int || item.lineTotalSar is float) && item.lineTotalSar >= 0;
+    }
+
+    function itemMatchesCatalogPrice(item) {
+      let bookDoc = get(/databases/$(database)/documents/books/$(string(item.bookId))).data;
+      return bookDoc.active == true
+        && item.unitPriceSar == bookDoc.priceSar
+        && item.lineTotalSar >= (bookDoc.priceSar * item.quantity) - 0.02
+        && item.lineTotalSar <= (bookDoc.priceSar * item.quantity) + 0.02;
+    }
+
+    function orderPricingMatchesCatalog(data) {
+      return data.items.size() >= 1 && data.items.size() <= 5
+        && isValidOrderItem(data.items[0]) && itemMatchesCatalogPrice(data.items[0])
+        && (data.items.size() < 2 || (isValidOrderItem(data.items[1]) && itemMatchesCatalogPrice(data.items[1])))
+        && (data.items.size() < 3 || (isValidOrderItem(data.items[2]) && itemMatchesCatalogPrice(data.items[2])))
+        && (data.items.size() < 4 || (isValidOrderItem(data.items[3]) && itemMatchesCatalogPrice(data.items[3])))
+        && (data.items.size() < 5 || (isValidOrderItem(data.items[4]) && itemMatchesCatalogPrice(data.items[4])))
+        && (
+          (data.items.size() == 1 && data.subtotalSar >= data.items[0].lineTotalSar - 0.02 && data.subtotalSar <= data.items[0].lineTotalSar + 0.02) ||
+          (data.items.size() == 2 && data.subtotalSar >= data.items[0].lineTotalSar + data.items[1].lineTotalSar - 0.02 && data.subtotalSar <= data.items[0].lineTotalSar + data.items[1].lineTotalSar + 0.02) ||
+          (data.items.size() == 3 && data.subtotalSar >= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar - 0.02 && data.subtotalSar <= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar + 0.02) ||
+          (data.items.size() == 4 && data.subtotalSar >= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar + data.items[3].lineTotalSar - 0.02 && data.subtotalSar <= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar + data.items[3].lineTotalSar + 0.02) ||
+          (data.items.size() == 5 && data.subtotalSar >= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar + data.items[3].lineTotalSar + data.items[4].lineTotalSar - 0.02 && data.subtotalSar <= data.items[0].lineTotalSar + data.items[1].lineTotalSar + data.items[2].lineTotalSar + data.items[3].lineTotalSar + data.items[4].lineTotalSar + 0.02)
+        )
+        && (
+          (data.get('couponCode', null) == null && data.discountSar == 0 && data.totalSar >= data.subtotalSar - 0.02 && data.totalSar <= data.subtotalSar + 0.02)
+          ||
+          (
+            data.get('couponCode', null) != null
+            && isValidId(data.couponCode)
+            && get(/databases/$(database)/documents/coupons/$(data.couponCode)).data.active == true
+            && (
+              (get(/databases/$(database)/documents/coupons/$(data.couponCode)).data.discountType == 'percent'
+                && data.discountSar <= ((data.subtotalSar * get(/databases/$(database)/documents/coupons/$(data.couponCode)).data.discountValue) / 100.0) + 0.05)
+              ||
+              (get(/databases/$(database)/documents/coupons/$(data.couponCode)).data.discountType == 'fixed_sar'
+                && data.discountSar <= get(/databases/$(database)/documents/coupons/$(data.couponCode)).data.discountValue + 0.02)
+            )
+            && data.totalSar >= (data.subtotalSar - data.discountSar) - 0.02
+            && data.totalSar <= (data.subtotalSar - data.discountSar) + 0.02
+          )
+        );
+    }
+
+    function isValidAdminMeta(data) {
+      return data.keys().hasAll(['initialized', 'updatedAt'])
+        && data.keys().hasOnly(['initialized', 'seededAt', 'updatedAt'])
+        && data.initialized is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll([
+          'id', 'code', 'discountType', 'discountValue', 'active',
+          'usesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'code', 'discountType', 'discountValue', 'active',
+          'maxUses', 'usesCount', 'createdAt', 'updatedAt'
+        ])
+        && data.id is int && data.id >= 1
+        && isNonEmptyString(data.code, 2, 40)
+        && data.discountType in ['percent', 'fixed_sar']
+        && (data.discountValue is int || data.discountValue is float) && data.discountValue > 0 && data.discountValue <= 10000
+        && data.active is bool
+        && (data.get('maxUses', null) == null || (data.maxUses is int && data.maxUses >= 1))
+        && data.usesCount is int && data.usesCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll([
+          'id', 'invoiceNumber', 'customerUid', 'status', 'customerName',
+          'customerEmail', 'customerPhone', 'currency', 'subtotalSar',
+          'discountSar', 'totalSar', 'paymentProvider', 'hasReceipt',
+          'resendCount', 'downloadEventsCount', 'items', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'invoiceNumber', 'customerUid', 'status', 'customerName',
+          'customerEmail', 'customerPhone', 'currency', 'subtotalSar',
+          'discountSar', 'totalSar', 'couponCode', 'paymentProvider',
+          'hasReceipt', 'receiptUploadedAt', 'receiptNote',
+          'receiptOriginalName', 'receiptMimeType', 'rejectionReason',
+          'verificationReference', 'resendCount', 'downloadEventsCount',
+          'items', 'paidAt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is int && data.id >= 1
+        && isNonEmptyString(data.invoiceNumber, 6, 64)
+        && isNonEmptyString(data.customerUid, 1, 128)
+        && data.status in ['awaiting_transfer', 'receipt_submitted', 'paid', 'rejected', 'refunded']
+        && isNonEmptyString(data.customerName, 2, 120)
+        && isNonEmptyString(data.customerEmail, 3, 200)
+        && data.customerPhone is string && data.customerPhone.size() <= 40
+        && data.currency in ['SAR', 'USD', 'AED']
+        && (data.subtotalSar is int || data.subtotalSar is float) && data.subtotalSar >= 0 && data.subtotalSar <= 1000000
+        && (data.discountSar is int || data.discountSar is float) && data.discountSar >= 0 && data.discountSar <= data.subtotalSar
+        && (data.totalSar is int || data.totalSar is float) && data.totalSar >= 0 && data.totalSar <= data.subtotalSar
+        && isOptionalString(data.get('couponCode', null), 40)
+        && data.paymentProvider == 'bank_transfer'
+        && data.hasReceipt is bool
+        && (data.get('receiptUploadedAt', null) == null || data.receiptUploadedAt is timestamp)
+        && isOptionalString(data.get('receiptNote', null), 500)
+        && isOptionalString(data.get('receiptOriginalName', null), 200)
+        && isOptionalString(data.get('receiptMimeType', null), 80)
+        && isOptionalString(data.get('rejectionReason', null), 500)
+        && isOptionalString(data.get('verificationReference', null), 200)
+        && data.resendCount is int && data.resendCount >= 0 && data.resendCount <= 100
+        && data.downloadEventsCount is int && data.downloadEventsCount >= 0
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 20
+        && data.items[0] is map
+        && (data.get('paidAt', null) == null || data.paidAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateReceipt(data) {
+      return data.keys().hasAll([
+          'orderId', 'customerUid', 'originalName', 'mimeType',
+          'sizeBytes', 'dataUrl', 'uploadedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'customerUid', 'originalName', 'mimeType',
+          'sizeBytes', 'dataUrl', 'receiptNote', 'uploadedAt'
+        ])
+        && isNonEmptyString(data.orderId, 6, 64)
+        && isNonEmptyString(data.customerUid, 1, 128)
+        && isNonEmptyString(data.originalName, 1, 200)
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && data.sizeBytes is int && data.sizeBytes > 0 && data.sizeBytes <= 600000
+        && isNonEmptyString(data.dataUrl, 10, 750000)
+        && isOptionalString(data.get('receiptNote', null), 500)
+        && data.uploadedAt is timestamp;
+    }
+
+    function isValidDownloadGrant(data) {
+      return data.keys().hasAll([
+          'orderId', 'customerUid', 'bookId', 'bookTitle', 'format',
+          'maxDownloads', 'downloadsCount', 'revoked', 'expiresAt',
+          'issuedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'customerUid', 'bookId', 'bookTitle', 'format',
+          'deliveryUrl', 'maxDownloads', 'downloadsCount', 'revoked',
+          'expiresAt', 'issuedAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.orderId, 6, 64)
+        && isNonEmptyString(data.customerUid, 1, 128)
+        && data.bookId is int && data.bookId >= 1
+        && isNonEmptyString(data.bookTitle, 1, 200)
+        && data.format in ['pdf', 'epub']
+        && isOptionalString(data.get('deliveryUrl', null), 1000)
+        && data.maxDownloads is int && data.maxDownloads >= 1 && data.maxDownloads <= 100
+        && data.downloadsCount is int && data.downloadsCount >= 0 && data.downloadsCount <= data.maxDownloads
+        && data.revoked is bool
+        && data.expiresAt is timestamp
+        && data.issuedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDownloadLog(data) {
+      return data.keys().hasAll([
+          'orderId', 'invoiceNumber', 'customerUid', 'customerEmail',
+          'bookId', 'bookTitle', 'format', 'downloadedAt'
+        ])
+        && data.keys().hasOnly([
+          'orderId', 'invoiceNumber', 'customerUid', 'customerEmail',
+          'bookId', 'bookTitle', 'format', 'downloadedAt'
+        ])
+        && isNonEmptyString(data.orderId, 6, 64)
+        && isNonEmptyString(data.invoiceNumber, 6, 64)
+        && isNonEmptyString(data.customerUid, 1, 128)
+        && isNonEmptyString(data.customerEmail, 3, 200)
+        && data.bookId is int && data.bookId >= 1
+        && isNonEmptyString(data.bookTitle, 1, 200)
+        && data.format in ['pdf', 'epub']
+        && data.downloadedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Match Blocks
+    // =========================================================================
+
+    // 1. Health Check Probe
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // 2. Admins Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isBootstrapAdminToken();
+      allow create: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // 3. Public Storefront Books Catalog
+    match /books/{bookId} {
+      allow get: if isValidId(bookId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isBootstrapAdminToken();
+      allow create: if isValidId(bookId) && isAdmin() && isValidBook(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bookId) && isAdmin() && isValidBook(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bookId) && isAdmin();
+    }
+
+    // 4. Private Admin-Only Book Delivery Sources (NEVER public or buyer readable)
+    match /book_delivery_sources/{bookId} {
+      allow get: if isValidId(bookId) && isAdmin();
+      allow list: if isBootstrapAdminToken();
+      allow create, update: if isValidId(bookId) && isAdmin()
+        && isValidBookDeliverySource(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(bookId) && isAdmin();
+    }
+
+    // 5. Public Storefront FAQs
+    match /faqs/{faqId} {
+      allow get: if isValidId(faqId);
+      allow list: if true;
+      allow create: if isValidId(faqId) && isAdmin() && isValidFaq(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(faqId) && isAdmin() && isValidFaq(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(faqId) && isAdmin();
+    }
+
+    // 6. Store Settings ('public' readable by buyers; 'admin_meta' admin-only)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'public' || isAdmin());
+      allow list: if isBootstrapAdminToken();
+      allow create, update: if isValidId(settingId) && isAdmin() && (
+        (settingId == 'public' && isValidStoreSettings(incoming()) && incoming().updatedAt == request.time) ||
+        (settingId == 'admin_meta' && isValidAdminMeta(incoming()) && incoming().updatedAt == request.time)
+      );
+      allow delete: if false;
+    }
+
+    // 7. Discount Coupons (exact-code get only; list/write admin-only)
+    match /coupons/{couponId} {
+      allow get: if isValidId(couponId) && (existing().active == true || isAdmin());
+      allow list: if isBootstrapAdminToken();
+      allow create: if isValidId(couponId) && isAdmin() && isValidCoupon(incoming())
+        && incoming().code == couponId
+        && incoming().usesCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(couponId) && isAdmin() && isValidCoupon(incoming())
+        && incoming().id == existing().id
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(couponId) && isAdmin();
+    }
+
+    // 8. Customer Bank Transfer Orders (Strict Owner PII Isolation & State Machine)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().customerUid == request.auth.uid)
+      );
+
+      allow list: if isBootstrapAdminToken() || (
+        isVerifiedUser() && existing().customerUid == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().invoiceNumber == orderId
+        && incoming().customerUid == request.auth.uid
+        && incoming().status == 'awaiting_transfer'
+        && incoming().hasReceipt == false
+        && incoming().get('receiptUploadedAt', null) == null
+        && incoming().get('rejectionReason', null) == null
+        && incoming().get('verificationReference', null) == null
+        && incoming().get('paidAt', null) == null
+        && incoming().resendCount == 0
+        && incoming().downloadEventsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && orderPricingMatchesCatalog(incoming());
+
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrder(incoming())
+        && incoming().id == existing().id
+        && incoming().invoiceNumber == existing().invoiceNumber
+        && incoming().customerUid == existing().customerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin moderation (approve transfer, reject receipt, increment stats)
+          isAdmin()
+          ||
+          // Tier 2: Owning customer submitting bank transfer receipt atomically
+          (
+            existing().customerUid == request.auth.uid
+            && existing().status in ['awaiting_transfer', 'receipt_submitted', 'rejected']
+            && incoming().status == 'receipt_submitted'
+            && incoming().hasReceipt == true
+            && incoming().receiptUploadedAt == request.time
+            && incoming().get('rejectionReason', null) == null
+            && incoming().get('verificationReference', null) == existing().get('verificationReference', null)
+            && incoming().get('paidAt', null) == existing().get('paidAt', null)
+            && incoming().subtotalSar == existing().subtotalSar
+            && incoming().discountSar == existing().discountSar
+            && incoming().totalSar == existing().totalSar
+            && incoming().items == existing().items
+            && incoming().resendCount == existing().resendCount
+            && incoming().downloadEventsCount == existing().downloadEventsCount
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'hasReceipt', 'receiptUploadedAt', 'receiptNote',
+              'receiptOriginalName', 'receiptMimeType', 'rejectionReason', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/orders/$(orderId)/private_receipts/current)
+          )
+        );
+
+      allow delete: if isValidId(orderId) && isAdmin();
+
+      // 9. Private Bank Transfer Receipts (Master Gate Subcollection)
+      match /private_receipts/{receiptId} {
+        allow get: if isValidId(orderId) && isValidId(receiptId) && (
+          isAdmin() ||
+          (isVerifiedUser() && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid)
+        );
+        allow list: if isBootstrapAdminToken();
+        allow create, update: if isVerifiedUser()
+          && isValidId(orderId)
+          && isValidId(receiptId)
+          && receiptId == 'current'
+          && isValidPrivateReceipt(incoming())
+          && incoming().orderId == orderId
+          && incoming().customerUid == request.auth.uid
+          && incoming().uploadedAt == request.time
+          && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+          && !(get(/databases/$(database)/documents/orders/$(orderId)).data.status in ['paid', 'refunded']);
+        allow delete: if isValidId(orderId) && isValidId(receiptId) && isAdmin();
+      }
+
+      // 10. Download Grants (Admin-issued; Owner reads ONLY when order is paid)
+      match /download_grants/{grantId} {
+        allow get: if isValidId(orderId) && isValidId(grantId) && (
+          isAdmin() ||
+          (
+            isVerifiedUser()
+            && get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+            && get(/databases/$(database)/documents/orders/$(orderId)).data.status == 'paid'
+            && existing().revoked == false
+          )
+        );
+        allow list: if isBootstrapAdminToken() || (
+          isVerifiedUser()
+          && existing().customerUid == request.auth.uid
+          && existing().revoked == false
+        );
+        allow create: if isValidId(orderId) && isValidId(grantId) && isAdmin()
+          && isValidDownloadGrant(incoming())
+          && incoming().orderId == orderId
+          && incoming().issuedAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
+          && isValidId(orderId)
+          && isValidId(grantId)
+          && isValidDownloadGrant(incoming())
+          && incoming().orderId == existing().orderId
+          && incoming().customerUid == existing().customerUid
+          && incoming().issuedAt == existing().issuedAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin()
+            ||
+            (
+              get(/databases/$(database)/documents/orders/$(orderId)).data.customerUid == request.auth.uid
+              && get(/databases/$(database)/documents/orders/$(orderId)).data.status == 'paid'
+              && existing().revoked == false
+              && existing().downloadsCount < existing().maxDownloads
+              && request.time < existing().expiresAt
+              && incoming().downloadsCount == existing().downloadsCount + 1
+              && incoming().bookId == existing().bookId
+              && incoming().bookTitle == existing().bookTitle
+              && incoming().format == existing().format
+              && incoming().get('deliveryUrl', null) == existing().get('deliveryUrl', null)
+              && incoming().maxDownloads == existing().maxDownloads
+              && incoming().revoked == existing().revoked
+              && incoming().expiresAt == existing().expiresAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['downloadsCount', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(orderId) && isValidId(grantId) && isAdmin();
+      }
+    }
+
+    // 11. Download Audit Logs
+    match /download_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().customerUid == request.auth.uid)
+      );
+      allow list: if isBootstrapAdminToken() || (
+        isVerifiedUser() && existing().customerUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidDownloadLog(incoming())
+        && incoming().customerUid == request.auth.uid
+        && incoming().downloadedAt == request.time
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerUid == request.auth.uid
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'paid';
+      allow update, delete: if isValidId(logId) && isAdmin();
+    }
+  }
+}
