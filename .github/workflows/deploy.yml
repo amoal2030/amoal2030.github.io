@@ -31,14 +31,20 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
       - name: Build static storefront for GitHub Pages (/)
         env:
+          NODE_ENV: production
           GITHUB_PAGES: 'true'
           VITE_BASE_PATH: '/'
         run: npm run build:gh-pages
 
-      - name: Add SPA 404 fallback
-        run: cp dist/index.html dist/404.html
+      - name: Add SPA 404 fallback and bypass Jekyll
+        run: |
+          cp dist/index.html dist/404.html
+          touch dist/.nojekyll
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
